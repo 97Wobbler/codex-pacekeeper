@@ -8,6 +8,18 @@ final class WhamUsageClientTests: XCTestCase {
         super.tearDown()
     }
 
+    func testFetchResetCreditsUsesReadOnlyEndpoint() async throws {
+        WhamUsageMockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/wham/rate-limit-reset-credits")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer reset-token")
+            return Self.response(for: request, body: #"{"credits":[{"id":"a","status":"available","expires_at":null}],"available_count":1}"#)
+        }
+        let credits = try await makeClient().fetchResetCredits(accessToken: "reset-token")
+        XCTAssertEqual(credits.map(\.id), ["a"])
+        XCTAssertNil(credits[0].expiresAt)
+    }
+
     func testFetchSnapshotDecodesLegacyFiveHourAndWeeklyWindows() async throws {
         WhamUsageMockURLProtocol.requestHandler = { request in
             XCTAssertEqual(request.httpMethod, "GET")

@@ -31,6 +31,19 @@ public final class WhamUsageClient {
         self.decoder = JSONDecoder()
     }
 
+    public func fetchResetCredits(accessToken: String) async throws -> [ResetCredit] {
+        let url = endpoint.deletingLastPathComponent().appendingPathComponent("rate-limit-reset-credits")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 20
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw WhamUsageClientError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else { throw WhamUsageClientError.httpStatus(http.statusCode) }
+        return try decoder.decode(ResetCreditsResponse.self, from: data).credits
+    }
+
     public func fetchSnapshot(accessToken: String, now: Date = Date()) async throws -> UsageSnapshot {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"

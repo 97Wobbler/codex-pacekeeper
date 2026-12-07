@@ -25,11 +25,11 @@ enum FloatingHUDLayout {
     static let collapsedSize = CGSize(width: 220, height: 44)
     static let expandedWidth: CGFloat = 280
 
-    static func expandedSize(providerCount: Int, staleCount: Int) -> CGSize {
+    static func expandedSize(providerCount: Int, staleCount: Int, resetCreditsHeight: CGFloat = 0) -> CGSize {
         let visibleProviders = max(providerCount, 1)
         let extraProviders = max(visibleProviders - 1, 0)
         let height = 120 + CGFloat(extraProviders * 104) + CGFloat(staleCount * 28)
-        return CGSize(width: expandedWidth, height: height)
+        return CGSize(width: expandedWidth, height: height + resetCreditsHeight)
     }
 
     static var expandedSize: CGSize {
@@ -72,7 +72,7 @@ struct NotchHUDLayout: Equatable {
         expandedSize(providerCount: 1, staleCount: 0)
     }
 
-    func expandedSize(providerCount: Int, staleCount: Int) -> CGSize {
+    func expandedSize(providerCount: Int, staleCount: Int, resetCreditsHeight: CGFloat = 0) -> CGSize {
         let visibleProviders = max(providerCount, 1)
         let extraProviders = max(visibleProviders - 1, 0)
         let topReserve = min(topInset, Self.maxExpandedTopInset)
@@ -81,7 +81,7 @@ struct NotchHUDLayout: Equatable {
             + CGFloat(staleCount) * Self.staleStatusHeight
             + (extraProviders > 0 ? Self.multiProviderBottomAllowance : 0)
 
-        return CGSize(width: max(compactSize.width + 32, 328), height: baseHeight + extraHeight)
+        return CGSize(width: max(compactSize.width + 32, 328), height: baseHeight + extraHeight + resetCreditsHeight)
     }
 
     var topBandHeight: CGFloat {
@@ -162,7 +162,7 @@ struct HUDView: View {
 
         let fallbackSize = notchLayout.expandedSize(
             providerCount: dashboard.providers.count,
-            staleCount: dashboard.staleProviderCount
+            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
         )
         guard let notchExpandedHeight else {
             return fallbackSize
@@ -279,6 +279,11 @@ private struct ProviderSummaryView: View {
                 .opacity(snapshot.staleIndicatorOpacity)
             } else {
                 ProviderStatusOnlyView(provider: providerSnapshot.provider, snapshot: snapshot)
+            }
+
+            if providerSnapshot.provider == .codex && snapshot.hasUsageData {
+                ResetCreditsListView(credits: snapshot.resetCredits)
+                    .padding(.leading, 38)
             }
 
             if snapshot.hasUsageData && snapshot.state != .fresh {
@@ -715,5 +720,33 @@ private extension PaceReading {
         let remainingHours = hours % 24
 
         return remainingHours == 0 ? "\(days)d" : "\(days)d\(remainingHours)h"
+    }
+}
+
+private struct ResetCreditsListView: View {
+    let credits: [ResetCredit]?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            VStack(alignment: .leading, spacing: 4) {
+                if let credits {
+                    let available = ResetCredit.available(credits, at: context.date)
+                    Text("Usage resets · \(available.count)")
+                    ForEach(available) { credit in
+                        Text("• \(credit.expirationText(at: context.date))")
+                            .help(credit.expiresAt.map { date in
+                                let formatter = DateFormatter()
+                                formatter.dateStyle = .full
+                                formatter.timeStyle = .long
+                                return "Expires " + formatter.string(from: date)
+                            } ?? "Expiration unavailable")
+                    }
+                } else {
+                    Text("Usage resets unavailable")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
     }
 }

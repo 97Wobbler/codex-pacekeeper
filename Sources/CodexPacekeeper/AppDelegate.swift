@@ -421,7 +421,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private func loadCodexUsage() async -> ProviderLoadResult {
         do {
             let token = try codexAuthTokenStore.accessToken()
-            let freshSnapshot = try await codexUsageClient.fetchSnapshot(accessToken: token)
+            var freshSnapshot = try await codexUsageClient.fetchSnapshot(accessToken: token)
+            // Reset inventory is supplementary; a failure must not discard usage data.
+            freshSnapshot.resetCredits = try? await codexUsageClient.fetchResetCredits(accessToken: token)
             recordUsageSample(for: freshSnapshot, provider: .codex)
             return .success(
                 .codex,
@@ -770,12 +772,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         case .notchIsland:
             return layout.expandedSize(
                 providerCount: dashboard.providers.count,
-                staleCount: dashboard.staleProviderCount
+                staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
             )
         case .floating:
             return FloatingHUDLayout.expandedSize(
                 providerCount: dashboard.providers.count,
-                staleCount: dashboard.staleProviderCount
+                staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
             )
         }
     }
@@ -918,14 +920,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         case .floating:
             return isHUDCollapsed
                 ? FloatingHUDLayout.collapsedSize
-                : FloatingHUDLayout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount)
+                : FloatingHUDLayout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight)
         }
     }
 
     private func notchExpandedSize(layout: NotchHUDLayout) -> NSSize {
         let fallbackSize = layout.expandedSize(
             providerCount: dashboard.providers.count,
-            staleCount: dashboard.staleProviderCount
+            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
         )
         guard let notchExpandedMeasuredHeight else {
             return fallbackSize
@@ -1196,7 +1198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         let size = FloatingHUDLayout.expandedSize(
             providerCount: dashboard.providers.count,
-            staleCount: dashboard.staleProviderCount
+            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
         )
         let targetFrame = constrainedHUDFrame(
             NSRect(
@@ -1235,7 +1237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         )
         let topCenter = NSPoint(x: frame.midX, y: frame.maxY)
         let targetCenterX = notchCenterX(for: screen) ?? screen.frame.midX
-        let expandedSize = layout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount)
+        let expandedSize = layout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight)
         let horizontalTolerance = max(expandedSize.width / 2 + 48, 240)
         let verticalDistanceFromTop = abs(screen.frame.maxY - topCenter.y)
 

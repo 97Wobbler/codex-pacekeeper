@@ -77,6 +77,12 @@ struct UsageDashboardSnapshot: Equatable {
     let providers: [ProviderUsageSnapshot]
     let fallback: UsageSnapshot
 
+    var resetCreditsHeight: CGFloat {
+        guard let snapshot = providerSnapshot(for: .codex)?.snapshot, snapshot.hasUsageData else { return 0 }
+        let count = snapshot.resetCredits.map { ResetCredit.available($0, at: Date()).count } ?? 0
+        return CGFloat(26 + count * 20)
+    }
+
     var hasUsageData: Bool {
         !providers.isEmpty
     }

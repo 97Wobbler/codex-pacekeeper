@@ -283,6 +283,7 @@ public enum PaceStatus: String, Equatable {
 }
 
 public struct UsageSnapshot: Equatable {
+    public var resetCredits: [ResetCredit]? = nil
     public let primary: PaceReading
     public let weekly: PaceReading
     public let readings: [PaceReading]
@@ -423,33 +424,39 @@ public struct UsageSnapshot: Equatable {
     }
 
     public func withPaused(_ paused: Bool) -> UsageSnapshot {
-        UsageSnapshot(
+        var copy = UsageSnapshot(
             readings: readings.map { $0.withPaused(paused) },
             lastRefreshedAt: lastRefreshedAt,
             state: state,
             message: message,
             trend: trend
         )
+        copy.resetCredits = resetCredits
+        return copy
     }
 
     public func markingStale(message: String) -> UsageSnapshot {
-        UsageSnapshot(
+        var copy = UsageSnapshot(
             readings: readings,
             lastRefreshedAt: lastRefreshedAt,
             state: .stale,
             message: message,
             trend: trend
         )
+        copy.resetCredits = resetCredits
+        return copy
     }
 
     public func withTrend(_ trend: UsageTrend?) -> UsageSnapshot {
-        UsageSnapshot(
+        var copy = UsageSnapshot(
             readings: readings,
             lastRefreshedAt: lastRefreshedAt,
             state: state,
             message: message,
             trend: trend
         )
+        copy.resetCredits = resetCredits
+        return copy
     }
 }
 

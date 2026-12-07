@@ -6,7 +6,7 @@ The product direction and MVP scope live in [docs/codex-pacekeeper-prd.md](docs/
 
 ## Current Status
 
-Current release target: `v0.2.3`.
+Current release target: `v0.2.4`.
 
 Functional SwiftUI app:
 
@@ -16,6 +16,7 @@ Functional SwiftUI app:
 - drag docking between notch island and floating HUD modes
 - `~/.codex/auth.json` access token reading
 - ChatGPT WHAM usage API polling
+- banked Codex reset list in expanded HUDs, sorted by expiry, with relative countdowns and exact expiration tooltips
 - optional Claude Code usage display from statusline `rate_limits`
 - opt-in experimental Claude direct usage fallback for stale/missing cache data
 - pace calculation model for actual usage, recommended pace, delta, and status

@@ -1,5 +1,18 @@
 # Distribution Notes
 
+## v0.2.4 Release
+
+`v0.2.4` adds a banked Codex usage reset list to expanded notch and floating HUDs.
+
+- lists unexpired available resets in expiration order
+- shows days remaining above two days, hours at two days or less, and minutes at one hour or less
+- shows the exact expiration in the local time zone on hover
+- refreshes relative expiration text while the HUD is open and adjusts panel height for the list
+- keeps usage data available when the supplementary read-only reset lookup fails
+- package defaults bumped to version `0.2.4` build `6`
+
+Validation: debug and release builds passed; standalone Swift checks passed for countdown boundaries, filtering, ordering, fractional timestamps, and snapshot preservation. The XCTest suite could not run because this machine has no XCTest module. The rebuilt app was installed and its running process and executable checksum were verified; visual hover behavior was not manually verified.
+
 ## v0.2.3 Release
 
 `v0.2.3` makes Codex usage polling resilient to WHAM rate-limit schema changes
@@ -140,19 +153,19 @@ Implemented near-term workflow:
 2. Build the release binary with `swift build -c release`.
 3. Create a minimal unsigned `.app` bundle around the executable.
 4. Zip `CodexPacekeeper.app` into `dist/CodexPacekeeper.app.zip`.
-5. Upload the zip to a GitHub Release tagged for the current version, such as `v0.2.3`.
+5. Upload the zip to a GitHub Release tagged for the current version, such as `v0.2.4`.
 6. Install with `install.sh`.
 
 Release metadata defaults:
 
-- Version: `0.2.3`
-- Build number: `5`
+- Version: `0.2.4`
+- Build number: `6`
 - Bundle ID: `dev.whchoi.codex-pacekeeper`
 
 These can be overridden for packaging:
 
 ```sh
-VERSION=0.2.3 BUILD_NUMBER=5 BUNDLE_ID=dev.whchoi.codex-pacekeeper scripts/package-release.sh
+VERSION=0.2.4 BUILD_NUMBER=6 BUNDLE_ID=dev.whchoi.codex-pacekeeper scripts/package-release.sh
 ```
 
 Later:
