@@ -17,7 +17,7 @@ payload=$(
           used_percentage: ($window.used_percentage // $window.utilization // $window.used_percent),
           resets_at: ($window.resets_at // $window.reset_at)
         }
-        | select(.used_percentage != null and .resets_at != null)
+        | if .used_percentage != null and .resets_at != null then . else null end
       end;
 
     {
@@ -27,7 +27,7 @@ payload=$(
       five_hour: usage_window(.rate_limits.five_hour),
       seven_day: usage_window(.rate_limits.seven_day)
     }
-    | select(.five_hour != null and .seven_day != null)
+    | select(.five_hour != null or .seven_day != null)
   ' 2>/dev/null
 ) || exit 0
 

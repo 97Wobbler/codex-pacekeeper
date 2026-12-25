@@ -23,7 +23,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CodexPacekeeperTests",
-            dependencies: ["CodexPacekeeperCore"],
+            dependencies: ["CodexPacekeeperCore", "CodexPacekeeper"],
             path: "Tests/CodexPacekeeperTests"
         )
     ]

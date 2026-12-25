@@ -1,115 +1,157 @@
 # Codex Pacekeeper
 
-Codex Pacekeeper is a macOS menu bar utility for tracking Codex usage against a recommended pace. It is intended to move usage display out of Codex hook critical paths and into a calm, glanceable native UI.
+Track Codex and Claude Code usage from the macOS menu bar.
+See when your limits reset and whether your current pace will last.
 
-The product direction and MVP scope live in [docs/codex-pacekeeper-prd.md](docs/codex-pacekeeper-prd.md).
+| Notch Island | Floating |
+| --- | --- |
+| <img src="docs/images/notch.png" width="329" alt="Expanded notch showing a weekly Codex forecast and two Claude limits"> | <img src="docs/images/floating.png" width="280" alt="Floating panel showing both providers and time until reset"> |
 
-## Current Status
+## Quick start
 
-Current release target: `v0.2.4`.
+You'll need an Apple Silicon Mac running macOS 13 or later.
 
-Functional SwiftUI app:
+1. Sign in to Codex with your ChatGPT account on this Mac.
+2. [Download the latest release](https://github.com/97Wobbler/codex-pacekeeper/releases/latest).
+   Unzip `CodexPacekeeper.app.zip`, move the app to `~/Applications`, and open it.
+3. Hover over the notch to see your usage. On a Mac without a notch,
+   choose **Settings… → HUD → Floating** from the menu bar.
 
-- Swift Package Manager project
-- macOS `MenuBarExtra` shell
-- switchable notch island and floating HUD shells using `NSPanel`
-- drag docking between notch island and floating HUD modes
-- `~/.codex/auth.json` access token reading
-- ChatGPT WHAM usage API polling
-- banked Codex reset list in expanded HUDs, sorted by expiry, with relative countdowns and exact expiration tooltips
-- optional Claude Code usage display from statusline `rate_limits`
-- opt-in experimental Claude direct usage fallback for stale/missing cache data
-- pace calculation model for actual usage, recommended pace, delta, and status
-- loading, stale, error, and paused states
-- Threshold/Redline notification logic for bundled app runs
-- unit tests for the pace model
-- release packaging script for a zipped macOS `.app` bundle
-- curl-based installer for GitHub Release assets
-
-## Requirements
-
-- macOS 13 or newer
-- Swift 5.10 or newer
-
-Full Xcode is recommended for tests, app bundling, and signing. The app can be
-built with Command Line Tools, but `swift test` requires a working XCTest
-toolchain.
-
-## Development
-
-```sh
-swift build
-swift test
-```
-
-Run the app during development:
-
-```sh
-swift run CodexPacekeeper
-```
-
-Run fixed visual QA scenarios without auth/API polling:
-
-```sh
-swift run CodexPacekeeper -- --demo-huds
-```
-
-## Claude Code Usage
-
-Claude usage is cache-first. Claude Code 2.1.80 or newer can pass `rate_limits`
-to a custom statusline script, and the bridge script stores only usage
-percentages and reset times:
-
-```sh
-scripts/claude-statusline-bridge.sh
-```
-
-The active Claude statusline should pipe its stdin JSON to that script. The
-cache is written to:
-
-```text
-~/Library/Application Support/Codex Pacekeeper/claude-rate-limits.json
-```
-
-Claude appears in the HUD when that cache exists. Old or post-reset cache data
-is shown as stale with dimmed indicators.
-
-By default, Pacekeeper does not read Claude OAuth credentials or call Anthropic's
-internal usage endpoint. The menu includes an opt-in `Statusline + Experimental
-Fallback` mode that can try a direct lookup when the statusline cache is stale or
-missing. Direct access must be explicitly authorized from the menu before
-automatic fallback polling starts. Authorization imports only the Claude OAuth
-fields from Claude Code credentials into a Pacekeeper-owned Keychain item. After
-that, automatic fallback polling reads and refreshes only the Pacekeeper-owned
-copy; it does not keep touching or updating Claude Code's original Keychain
-credential. The menu can forget the imported credential without deleting Claude
-Code's credential. The fallback is off by default and may stop working without
-notice. Direct fallback results do not overwrite the statusline cache.
-
-## MVP Direction
-
-Remaining MVP work:
-
-- settings for polling interval and notification behavior
-- Developer ID signing and notarization workflow
-
-## Distribution
-
-Codex Pacekeeper should be distributed through GitHub Releases as
-`CodexPacekeeper.app.zip`.
-
-Create the release archive locally:
-
-```sh
-scripts/package-release.sh
-```
-
-Install from the latest GitHub Release:
+Prefer Terminal? The [installer](install.sh) downloads the latest release,
+replaces the app in `~/Applications`, and opens it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/97Wobbler/codex-pacekeeper/main/install.sh | bash
 ```
 
-Distribution details and release checks live in
-[docs/distribution-notes.md](docs/distribution-notes.md) and
-[docs/release-checklist.md](docs/release-checklist.md).
+Usage refreshes about once a minute. Choose **Refresh Now** to check sooner.
+For Claude Code, [set up the statusline bridge](#connect-claude-code).
+
+## How to read the HUD
+
+The bar shows usage. The **target** marker shows how much of the period has
+passed. Each provider’s recommendation reflects its most restrictive limit.
+
+| If you see | What it means |
+| --- | --- |
+| Pick up pace | You have room to use more before reset. |
+| Hold this pace | Your current pace looks sustainable. |
+| Ease up soon | You may run out early if you keep going at this rate. |
+
+**Projected usage at reset** is an experimental forecast that adapts to your
+routine. A value of 110% means you’re on track to exceed your allowance by 10%.
+
+Saved Codex resets appear in expiration order. Hover for the exact time.
+
+## Customize the HUD
+
+Open **Settings…** (⌘,) from the menu bar.
+
+- **Providers** — Drag to reorder or toggle visibility. Hidden providers
+  still refresh, record usage, and can send notifications.
+- **Style** — Choose **Notch Island** or **Floating**, or drag the panel
+  away from the notch to detach it and back to dock it.
+- **Compact Provider** — Choose which provider appears in the collapsed
+  notch.
+
+<img src="docs/images/settings.png" width="400" alt="Settings with draggable providers, HUD controls and optional Claude direct access enabled">
+
+## Connect Claude Code
+
+In **Settings… → Claude**, the default **Statusline Only** mode reads
+a local cache. With Claude Code 2.1.80+ and `jq`, pass your statusline’s
+input JSON to the [bridge script](scripts/claude-statusline-bridge.sh).
+If your script stores the input in `$input`, add this line with your local path.
+
+```sh
+printf '%s\n' "$input" | bash /path/to/scripts/claude-statusline-bridge.sh
+```
+
+To query Anthropic when the cache is missing or stale, select
+**Statusline + Experimental Fallback** and click **Authorize…**.
+Switch back to **Statusline Only** to stop direct polling.
+
+## Privacy and local data
+
+- **Codex** — Pacekeeper reads the access token in `~/.codex/auth.json`
+  to request usage and available resets from ChatGPT.
+- **Claude** — Direct access stores a copy of your Claude OAuth credentials
+  in macOS Keychain. **Saved Credentials → Forget** removes only that copy.
+- **History** — Forecasts run locally. Pacekeeper does not sync history
+  between Macs or upload it to a separate analytics service. Its history
+  files contain usage data, not prompts or conversation content.
+
+<details>
+<summary>Which files does Pacekeeper keep, and for how long?</summary>
+
+Files under `~/Library/Application Support/Codex Pacekeeper/` include:
+
+| File | Contents and retention |
+| --- | --- |
+| `*-samples.forecast-v1.json` | About a day of recent readings and up to 56 days of hourly totals per provider and limit. |
+| `*-samples.predictions-v1.json` | Up to 90 days of forecasts, timestamps, recommendations, algorithm versions, and last fresh observations before resets. |
+| `usage-samples.json`, `claude-usage-samples.json` | Legacy readings, kept until you delete them. |
+| `claude-rate-limits.json` | The latest usage percentages, reset times, timestamp, and bridge metadata. |
+
+Pacekeeper removes expired records when new readings arrive.
+
+</details>
+
+## FAQ and troubleshooting
+
+### Why can't I see the menu bar icon or HUD?
+
+If the menu bar is crowded, make room by hiding another item. Then check
+**Show HUD** in the Pacekeeper menu and enable at least one provider in
+**Settings…**.
+
+### Why is usage missing or dimmed?
+
+For Codex, check that you're signed in on this Mac and choose **Refresh Now**.
+For Claude Code, check that your statusline runs the bridge and that `jq`
+is available to the script. If a single limit is missing, update the
+[bridge script](scripts/claude-statusline-bridge.sh). Dimmed readings may be out of date.
+
+### Why isn't there a forecast yet?
+
+Allow about 24 hours for a weekly limit or 75 minutes for a five-hour
+limit. Resets and gaps in readings can delay forecasts.
+
+### Why does macOS warn me when I open the app?
+
+The downloadable app has no Developer ID signature or Apple notarization.
+Verify that your copy came from [GitHub Releases](https://github.com/97Wobbler/codex-pacekeeper/releases) before opening it.
+
+### How do I update or uninstall?
+
+Quit Pacekeeper before replacing the app. To update, repeat the
+[installation steps](#quick-start). To uninstall, move the app to the Trash.
+If you authorized Claude direct access, use **Forget** in Settings before
+uninstalling to remove the imported credential.
+
+### How do I clear local history?
+
+Quit Pacekeeper and remove the forecast, prediction, and older sample files
+listed under [Privacy and local data](#privacy-and-local-data). To clear
+Claude’s cache, disable the bridge and remove `claude-rate-limits.json`.
+
+## Development
+
+Building from source requires Swift 5.10 or later. Use an XCTest-capable
+toolchain for tests.
+
+```sh
+swift build
+swift test
+swift run CodexPacekeeper
+```
+
+To display fixed demo scenarios without polling provider APIs, run:
+
+```sh
+swift run CodexPacekeeper --demo-huds
+```
+
+Run [scripts/package-release.sh](scripts/package-release.sh) to create
+`dist/CodexPacekeeper.app.zip`. See the [distribution notes](docs/distribution-notes.md),
+[release checklist](docs/release-checklist.md), and [original product brief](docs/codex-pacekeeper-prd.md).

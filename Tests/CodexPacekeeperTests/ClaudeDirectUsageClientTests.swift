@@ -3,6 +3,25 @@ import XCTest
 @testable import CodexPacekeeperCore
 
 final class ClaudeDirectUsageClientTests: XCTestCase {
+    func testSingleWindowsInCacheAndDirectResponses() async throws {
+        for (key, label, other) in [("five_hour", "5h", "seven_day"), ("seven_day", "week", "five_hour")] {
+            let data = Data("""
+            {"timestamp":10000,"\(key)":{"used_percentage":42,"resets_at":20000},"\(other)":null}
+            """.utf8)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try data.write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let now = Date(timeIntervalSince1970: 10000)
+            let cached = try ClaudeRateLimitCacheStore(cacheFileURL: file).snapshot(now: now)
+            XCTAssertEqual(cached.readings.map(\.label), [label])
+            ClaudeDirectUsageMockURLProtocol.requestHandler = { request in
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+            }
+            let direct = try await ClaudeDirectUsageClient(session: mockSession()).fetchSnapshot(accessToken: "test", now: now)
+            XCTAssertEqual(direct.readings, cached.readings)
+        }
+    }
+
     override func tearDown() {
         ClaudeDirectUsageMockURLProtocol.requestHandler = nil
         super.tearDown()

@@ -145,33 +145,21 @@ public struct PaceRecommendation: Equatable {
     public let direction: Direction
 
     public init(primary: PaceReading, weekly: PaceReading, trend: UsageTrend? = nil) {
-        if primary.isPaused || weekly.isPaused {
+        let first = PaceForecast.evaluate(primary, projected: nil, recentRate: trend?.primaryPercentPointsPerHour)
+        let second = PaceForecast.evaluate(weekly, projected: nil, recentRate: trend?.weeklyPercentPointsPerHour)
+        self.init(level: max(first.level, second.level), paused: primary.isPaused || weekly.isPaused)
+    }
+
+    init(level: Int, paused: Bool = false) {
+        if paused {
             self.init(action: "Paused", status: .steady, direction: .hold)
             return
         }
-
-        if weekly.actualPercent >= 90 || weekly.deltaPercentagePoints > 35 {
-            self.init(action: "Short efforts only", status: .redline, direction: .slowDown)
-            return
-        }
-
-        if weekly.deltaPercentagePoints > 20 {
-            self.init(action: "Taper recommended", status: .threshold, direction: .slowDown)
-            return
-        }
-
-        if weekly.deltaPercentagePoints > 10 {
-            self.init(primary: primary, weekly: weekly, action: "Ease up soon", status: .tempo, trend: trend)
-            return
-        }
-
-        if weekly.deltaPercentagePoints < -10 && primary.deltaPercentagePoints < 35 {
-            let behindReading = abs(weekly.deltaPercentagePoints) > abs(primary.deltaPercentagePoints) ? weekly : primary
-            self.init(primary: primary, weekly: weekly, action: behindReading.guidance, status: behindReading.status, trend: trend)
-            return
-        }
-
-        self.init(primary: primary, weekly: weekly, action: primary.guidance, status: primary.status, trend: trend)
+        let actions = ["Use more now", "Push harder", "Pick up pace", "Hold this pace",
+                       "Ease up soon", "Taper recommended", "Short efforts only"]
+        let statuses: [PaceStatus] = [.steady, .tempo, .threshold, .redline]
+        self.init(action: actions[level + 3], status: statuses[abs(level)],
+                  direction: level == 0 ? .hold : (level < 0 ? .speedUp : .slowDown))
     }
 
     private init(action: String, status: PaceStatus, direction: Direction) {
@@ -181,57 +169,6 @@ public struct PaceRecommendation: Equatable {
         self.direction = direction
     }
 
-    private init(primary: PaceReading, weekly: PaceReading, action: String, status: PaceStatus, trend: UsageTrend?) {
-        let direction = PaceRecommendation.direction(for: action, status: status)
-
-        guard let trend else {
-            self.init(action: action, status: status, direction: direction)
-            return
-        }
-
-        let expectedPrimaryRate = 100 / (primary.limitWindowHours)
-        let expectedWeeklyRate = 100 / (weekly.limitWindowHours)
-        let primaryRate = max(0, trend.primaryPercentPointsPerHour)
-        let weeklyRate = max(0, trend.weeklyPercentPointsPerHour)
-        let sharplyIncreasingBurn = primaryRate >= expectedPrimaryRate * 2
-            || (weekly.deltaPercentagePoints >= -5 && weeklyRate >= expectedWeeklyRate * 8)
-
-        if sharplyIncreasingBurn {
-            switch status {
-            case .easy:
-                self.init(action: "Hold this pace", status: .steady, direction: .hold)
-            case .steady:
-                self.init(action: "Ease up soon", status: .tempo, direction: .slowDown)
-            case .tempo:
-                self.init(action: "Taper recommended", status: .threshold, direction: .slowDown)
-            case .threshold, .redline:
-                self.init(action: action, status: status, direction: direction)
-            }
-            return
-        }
-
-        if primary.deltaPercentagePoints <= -5 && primaryRate <= expectedPrimaryRate * 0.1 {
-            self.init(action: "Pick up pace", status: .easy, direction: .speedUp)
-            return
-        }
-
-        self.init(action: action, status: status, direction: direction)
-    }
-
-    private static func direction(for action: String, status: PaceStatus) -> Direction {
-        if status == .steady || action == "Paused" {
-            return .hold
-        }
-
-        switch action {
-        case "Pick up pace", "Push harder", "Use more now":
-            return .speedUp
-        case "Ease up soon", "Taper recommended", "Short efforts only":
-            return .slowDown
-        default:
-            return .hold
-        }
-    }
 }
 
 public enum UsageSnapshotState: String, Equatable {
@@ -284,8 +221,10 @@ public enum PaceStatus: String, Equatable {
 
 public struct UsageSnapshot: Equatable {
     public var resetCredits: [ResetCredit]? = nil
-    public let primary: PaceReading
-    public let weekly: PaceReading
+    // Compatibility accessors for existing clients. Analysis uses the actual list.
+    public var primary: PaceReading { readings[0] }
+    public var weekly: PaceReading { readings[readings.count - 1] }
+    public internal(set) var forecasts: [PaceForecast] = []
     public let readings: [PaceReading]
     public let lastRefreshedAt: Date
     public let state: UsageSnapshotState
@@ -318,8 +257,6 @@ public struct UsageSnapshot: Equatable {
     ) {
         precondition(!readings.isEmpty, "UsageSnapshot requires at least one reading")
 
-        self.primary = readings[0]
-        self.weekly = readings[readings.count - 1]
         self.readings = readings
         self.lastRefreshedAt = lastRefreshedAt
         self.state = state
@@ -336,7 +273,14 @@ public struct UsageSnapshot: Equatable {
     }
 
     public var paceRecommendation: PaceRecommendation {
-        PaceRecommendation(primary: primary, weekly: weekly, trend: trend)
+        let level = readings.indices.map { forecast(at: $0).level }.max() ?? 0
+        return PaceRecommendation(level: level, paused: primary.isPaused)
+    }
+
+    public func forecast(at index: Int) -> PaceForecast {
+        if forecasts.indices.contains(index) { return forecasts[index] }
+        let rate = index == 0 ? trend?.primaryPercentPointsPerHour : trend?.weeklyPercentPointsPerHour
+        return PaceForecast.evaluate(readings[index], projected: nil, recentRate: rate)
     }
 
     public var menuBarTitle: String {
@@ -431,6 +375,7 @@ public struct UsageSnapshot: Equatable {
             message: message,
             trend: trend
         )
+        copy.forecasts = forecasts
         copy.resetCredits = resetCredits
         return copy
     }
@@ -443,6 +388,7 @@ public struct UsageSnapshot: Equatable {
             message: message,
             trend: trend
         )
+        copy.forecasts = forecasts
         copy.resetCredits = resetCredits
         return copy
     }
@@ -455,14 +401,9 @@ public struct UsageSnapshot: Equatable {
             message: message,
             trend: trend
         )
+        copy.forecasts = forecasts
         copy.resetCredits = resetCredits
         return copy
-    }
-}
-
-private extension PaceReading {
-    var limitWindowHours: Double {
-        max(limitWindowSeconds / 3_600, 1 / 60)
     }
 }
 

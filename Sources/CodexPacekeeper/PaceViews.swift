@@ -162,7 +162,7 @@ struct HUDView: View {
 
         let fallbackSize = notchLayout.expandedSize(
             providerCount: dashboard.providers.count,
-            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
+            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.extraContentHeight
         )
         guard let notchExpandedHeight else {
             return fallbackSize
@@ -272,8 +272,8 @@ private struct ProviderSummaryView: View {
                         provider: providerSnapshot.provider,
                         recommendation: snapshot.paceRecommendation
                     )
-                    ForEach(Array(snapshot.readings.enumerated()), id: \.offset) { _, reading in
-                        PaceRow(reading: reading, now: snapshot.lastRefreshedAt)
+                    ForEach(Array(snapshot.readings.enumerated()), id: \.offset) { index, reading in
+                        PaceRow(reading: reading, now: snapshot.lastRefreshedAt, projected: snapshot.forecast(at: index).projected)
                     }
                 }
                 .opacity(snapshot.staleIndicatorOpacity)
@@ -375,7 +375,7 @@ private struct NotchCompactSummaryView: View {
         case .loading:
             return .blue
         case .fresh:
-            return snapshot.primary.status.hudColor
+            return snapshot.paceRecommendation.status.hudColor
         case .stale:
             return .orange
         case .error:
@@ -466,7 +466,7 @@ private struct FloatingCollapsedSummaryView: View {
         case .loading:
             return .blue
         case .fresh:
-            return snapshot.primary.status.hudColor
+            return snapshot.paceRecommendation.status.hudColor
         case .stale:
             return .orange
         case .error:
@@ -590,6 +590,7 @@ private struct ProviderRecommendationLine: View {
 private struct PaceRow: View {
     let reading: PaceReading
     let now: Date
+    let projected: Double?
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
@@ -612,6 +613,15 @@ private struct PaceRow: View {
                     .frame(width: WindowLabel.width, height: 1)
 
                 GaugeBar(reading: reading)
+            }
+            if let projected {
+                GridRow {
+                    Color.clear.frame(width: WindowLabel.width, height: 1)
+                    Text("Projected usage at reset · \(projected.roundedPercent)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
             }
         }
     }

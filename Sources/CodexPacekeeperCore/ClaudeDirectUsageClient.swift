@@ -52,21 +52,11 @@ public final class ClaudeDirectUsageClient {
             throw ClaudeDirectUsageClientError.httpStatus(httpResponse.statusCode)
         }
 
-        let usageResponse = try decoder.decode(ClaudeDirectUsageResponse.self, from: data)
-        let primaryWindow = try usageResponse.fiveHour.usageWindow(
-            label: "5h",
-            limitWindowSeconds: 5 * 60 * 60,
-            now: now
-        )
-        let weeklyWindow = try usageResponse.sevenDay.usageWindow(
-            label: "week",
-            limitWindowSeconds: 7 * 24 * 60 * 60,
-            now: now
-        )
-
+        let responseData = try decoder.decode(ClaudeUsageResponse.self, from: data)
+        let windows = responseData.windows(now: now)
+        guard !windows.isEmpty else { throw ClaudeDirectUsageClientError.missingWindow("usage") }
         return UsageSnapshot(
-            primary: primaryWindow.pace(at: now),
-            weekly: weeklyWindow.pace(at: now),
+            readings: windows.map { $0.pace(at: now) },
             lastRefreshedAt: now,
             state: .fresh,
             message: nil
@@ -74,13 +64,29 @@ public final class ClaudeDirectUsageClient {
     }
 }
 
-private struct ClaudeDirectUsageResponse: Decodable {
-    let fiveHour: ClaudeDirectUsageWindow
-    let sevenDay: ClaudeDirectUsageWindow
+struct ClaudeUsageResponse: Decodable {
+    let timestamp: FlexibleDate?
+    private let fiveHour: ClaudeDirectUsageWindow?
+    private let sevenDay: ClaudeDirectUsageWindow?
 
     enum CodingKeys: String, CodingKey {
+        case timestamp
         case fiveHour = "five_hour"
         case sevenDay = "seven_day"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        timestamp = try? values.decode(FlexibleDate.self, forKey: .timestamp)
+        fiveHour = try? values.decode(ClaudeDirectUsageWindow.self, forKey: .fiveHour)
+        sevenDay = try? values.decode(ClaudeDirectUsageWindow.self, forKey: .sevenDay)
+    }
+
+    func windows(now: Date) -> [UsageWindow] {
+        [
+            try? fiveHour?.usageWindow(label: "5h", limitWindowSeconds: 18000, now: now),
+            try? sevenDay?.usageWindow(label: "week", limitWindowSeconds: 604800, now: now)
+        ].compactMap { $0 }
     }
 }
 

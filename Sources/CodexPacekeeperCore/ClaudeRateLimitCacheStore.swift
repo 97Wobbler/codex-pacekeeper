@@ -53,27 +53,18 @@ public final class ClaudeRateLimitCacheStore {
             throw ClaudeRateLimitCacheStoreError.unreadableCache
         }
 
-        let cache: ClaudeRateLimitCache
+        let cache: ClaudeUsageResponse
         do {
-            cache = try decoder.decode(ClaudeRateLimitCache.self, from: data)
+            cache = try decoder.decode(ClaudeUsageResponse.self, from: data)
         } catch {
             throw ClaudeRateLimitCacheStoreError.unreadableCache
         }
 
-        guard let fiveHour = cache.fiveHour else {
-            throw ClaudeRateLimitCacheStoreError.missingWindow("5h")
-        }
-
-        guard let sevenDay = cache.sevenDay else {
-            throw ClaudeRateLimitCacheStoreError.missingWindow("week")
-        }
-
-        let primaryWindow = fiveHour.usageWindow(label: "5h", limitWindowSeconds: 5 * 60 * 60)
-        let weeklyWindow = sevenDay.usageWindow(label: "week", limitWindowSeconds: 7 * 24 * 60 * 60)
-        let observedAt = cache.timestamp.date
+        guard let observedAt = cache.timestamp?.date else { throw ClaudeRateLimitCacheStoreError.unreadableCache }
+        let windows = cache.windows(now: observedAt)
+        guard !windows.isEmpty else { throw ClaudeRateLimitCacheStoreError.missingWindow("usage") }
         let age = max(0, now.timeIntervalSince(observedAt))
-        let isPastReset = now.timeIntervalSince(primaryWindow.resetAt) > Self.resetTolerance
-            || now.timeIntervalSince(weeklyWindow.resetAt) > Self.resetTolerance
+        let isPastReset = windows.contains { now.timeIntervalSince($0.resetAt) > Self.resetTolerance }
         let isStale = age > freshnessInterval || isPastReset
         let message: String?
 
@@ -86,8 +77,7 @@ public final class ClaudeRateLimitCacheStore {
         }
 
         return UsageSnapshot(
-            primary: primaryWindow.pace(at: now),
-            weekly: weeklyWindow.pace(at: now),
+            readings: windows.map { $0.pace(at: now) },
             lastRefreshedAt: observedAt,
             state: isStale ? .stale : .fresh,
             message: message
@@ -112,36 +102,5 @@ public final class ClaudeRateLimitCacheStore {
         let remainingHours = hours % 24
 
         return remainingHours == 0 ? "\(days)d" : "\(days)d\(remainingHours)h"
-    }
-}
-
-private struct ClaudeRateLimitCache: Decodable {
-    let timestamp: FlexibleDate
-    let fiveHour: ClaudeRateLimitWindow?
-    let sevenDay: ClaudeRateLimitWindow?
-
-    enum CodingKeys: String, CodingKey {
-        case timestamp
-        case fiveHour = "five_hour"
-        case sevenDay = "seven_day"
-    }
-}
-
-private struct ClaudeRateLimitWindow: Decodable {
-    let usedPercentage: Double
-    let resetsAt: FlexibleDate
-
-    enum CodingKeys: String, CodingKey {
-        case usedPercentage = "used_percentage"
-        case resetsAt = "resets_at"
-    }
-
-    func usageWindow(label: String, limitWindowSeconds: TimeInterval) -> UsageWindow {
-        UsageWindow(
-            label: label,
-            usedPercent: usedPercentage,
-            resetAt: resetsAt.date,
-            limitWindowSeconds: limitWindowSeconds
-        )
     }
 }

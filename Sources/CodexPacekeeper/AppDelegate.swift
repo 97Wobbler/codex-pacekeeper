@@ -5,7 +5,19 @@ import UserNotifications
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
-    @Published private(set) var dashboard = UsageDashboardSnapshot.placeholder
+    @Published private(set) var providerLayout = ProviderLayout()
+    private var fullDashboard = UsageDashboardSnapshot.placeholder
+    private var dashboard: UsageDashboardSnapshot {
+        providerLayout.dashboard(from: fullDashboard)
+    }
+
+    func editProviderLayout(_ edit: (inout ProviderLayout) -> Void) {
+        edit(&providerLayout)
+        providerLayout.save()
+        refreshDashboardLayout()
+        applyHUDVisibility()
+    }
+
     @Published private(set) var isHUDVisible: Bool = {
         if UserDefaults.standard.object(forKey: hudVisibilityDefaultsKey) == nil {
             return true
@@ -126,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func refreshUsage() {
         if lastSuccessfulSnapshots.isEmpty {
-            dashboard = UsageDashboardSnapshot.placeholder.withPaused(isPaused)
+            fullDashboard = UsageDashboardSnapshot.placeholder.withPaused(isPaused)
             updateHUD()
         }
 
@@ -197,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func setPaused(_ isPaused: Bool) {
         self.isPaused = isPaused
-        dashboard = dashboard.withPaused(isPaused)
+        fullDashboard = fullDashboard.withPaused(isPaused)
 
         if isPaused {
             timer?.invalidate()
@@ -284,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func applyHUDVisibility() {
-        if isHUDVisible {
+        if isHUDVisible && !providerLayout.visible.isEmpty {
             hudPanel?.alphaValue = 1
             hudPanel?.orderFrontRegardless()
         } else {
@@ -347,9 +359,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         )
         switch result {
         case .success(_, let snapshot):
-            NSLog(
-                "Codex Pacekeeper manual Claude direct refresh completed: state=\(snapshot.state.rawValue) primary=\(formattedPercent(snapshot.primary.actualPercent)) weekly=\(formattedPercent(snapshot.weekly.actualPercent))"
-            )
+            let limits = snapshot.readings.map { "\($0.label)=\(formattedPercent($0.actualPercent))" }
+            NSLog("Claude direct refresh: %@ %@", snapshot.state.rawValue, limits.joined(separator: " "))
         case .failure(_, let error):
             NSLog("Codex Pacekeeper manual Claude direct refresh failed: \(friendlyMessage(for: error))")
         }
@@ -366,7 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     ) {
         var providerSnapshotsByProvider = preservingExistingProviders
             ? Dictionary(
-                uniqueKeysWithValues: dashboard.providers.map {
+                uniqueKeysWithValues: fullDashboard.providers.map {
                     ($0.provider, ProviderUsageSnapshot(provider: $0.provider, snapshot: $0.snapshot.withPaused(isPaused)))
                 }
             )
@@ -398,24 +409,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
 
-        let sortedProviderSnapshots = providerSnapshotsByProvider.values.sorted {
-            $0.provider.sortIndex < $1.provider.sortIndex
-        }
+        let rows = UsageProvider.allCases.compactMap { providerSnapshotsByProvider[$0] }
+        fullDashboard = UsageDashboardSnapshot(
+            providers: rows,
+            fallback: rows.first?.snapshot ?? .placeholder
+        )
+        refreshDashboardLayout()
+    }
 
-        if sortedProviderSnapshots.isEmpty {
-            dashboard = UsageDashboardSnapshot(
-                providers: [],
-                fallback: UsageSnapshot.unavailable(message: "Usage data is unavailable").withPaused(isPaused)
-            )
-        } else {
-            dashboard = UsageDashboardSnapshot(
-                providers: sortedProviderSnapshots,
-                fallback: sortedProviderSnapshots[0].snapshot
-            )
-        }
-
-        prepareNotchForExpandedContentChange()
+    private func refreshDashboardLayout() {
+        // SwiftUI only reports changed heights. Keep the last measurement across refreshes.
         updateHUD()
+        if hudDisplayMode == .floating && !isHUDCollapsed {
+            resizeHUDPanel(to: currentHUDSize, animated: false)
+        }
     }
 
     private func loadCodexUsage() async -> ProviderLoadResult {
@@ -424,11 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             var freshSnapshot = try await codexUsageClient.fetchSnapshot(accessToken: token)
             // Reset inventory is supplementary; a failure must not discard usage data.
             freshSnapshot.resetCredits = try? await codexUsageClient.fetchResetCredits(accessToken: token)
-            recordUsageSample(for: freshSnapshot, provider: .codex)
-            return .success(
-                .codex,
-                freshSnapshot.withTrend(usageTrend(now: freshSnapshot.lastRefreshedAt, provider: .codex))
-            )
+            return .success(.codex, analyzed(freshSnapshot, provider: .codex))
         } catch {
             return .failure(.codex, error)
         }
@@ -571,19 +574,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func isPastClaudeReset(now: Date, snapshot: UsageSnapshot) -> Bool {
-        now.timeIntervalSince(snapshot.primary.resetAt) > ClaudeRateLimitCacheStore.resetTolerance
-            || now.timeIntervalSince(snapshot.weekly.resetAt) > ClaudeRateLimitCacheStore.resetTolerance
+        snapshot.readings.contains { now.timeIntervalSince($0.resetAt) > ClaudeRateLimitCacheStore.resetTolerance }
     }
 
     private func claudeSuccess(_ snapshot: UsageSnapshot) -> ProviderLoadResult {
-        if snapshot.state == .fresh {
-            recordUsageSample(for: snapshot, provider: .claudeCode)
-        }
-
-        return .success(
-            .claudeCode,
-            snapshot.withTrend(usageTrend(now: snapshot.lastRefreshedAt, provider: .claudeCode))
-        )
+        .success(.claudeCode, analyzed(snapshot, provider: .claudeCode))
     }
 
     private func claudeDirectFallbackFailureMessage(for error: Error) -> String {
@@ -625,20 +620,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         return "Claude Code cache is stale; direct fallback unavailable"
     }
 
-    private func usageTrend(now: Date, provider: UsageProvider) -> UsageTrend? {
+    private func analyzed(_ snapshot: UsageSnapshot, provider: UsageProvider) -> UsageSnapshot {
         do {
-            return try usageHistoryStore(for: provider).recentTrend(now: now)
+            return try usageHistoryStore(for: provider).analyze(snapshot)
         } catch {
-            NSLog("Codex Pacekeeper failed to load \(provider.displayName) usage trend: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private func recordUsageSample(for snapshot: UsageSnapshot, provider: UsageProvider) {
-        do {
-            try usageHistoryStore(for: provider).record(UsageSample(snapshot: snapshot))
-        } catch {
-            NSLog("Codex Pacekeeper failed to record \(provider.displayName) usage sample: \(error.localizedDescription)")
+            NSLog("Could not update usage forecast: %@", error.localizedDescription)
+            return snapshot
         }
     }
 
@@ -698,7 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 displayMode: hudDisplayMode,
                 isNotchExpanded: true,
                 notchLayout: layout,
-                notchCompactProvider: notchCompactProvider,
+                notchCompactProvider: providerLayout.compactProvider(preferred: notchCompactProvider),
                 notchExpandedHeight: nil,
                 notchDragOffset: 0,
                 isNotchDetachReady: false,
@@ -772,12 +759,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         case .notchIsland:
             return layout.expandedSize(
                 providerCount: dashboard.providers.count,
-                staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
+                staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.extraContentHeight
             )
         case .floating:
             return FloatingHUDLayout.expandedSize(
                 providerCount: dashboard.providers.count,
-                staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
+                staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.extraContentHeight
             )
         }
     }
@@ -920,14 +907,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         case .floating:
             return isHUDCollapsed
                 ? FloatingHUDLayout.collapsedSize
-                : FloatingHUDLayout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight)
+                : FloatingHUDLayout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.extraContentHeight)
         }
     }
 
     private func notchExpandedSize(layout: NotchHUDLayout) -> NSSize {
         let fallbackSize = layout.expandedSize(
             providerCount: dashboard.providers.count,
-            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
+            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.extraContentHeight
         )
         guard let notchExpandedMeasuredHeight else {
             return fallbackSize
@@ -1015,7 +1002,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             displayMode: hudDisplayMode,
             isNotchExpanded: isHUDExpanded,
             notchLayout: currentHUDLayout(),
-            notchCompactProvider: notchCompactProvider,
+            notchCompactProvider: providerLayout.compactProvider(preferred: notchCompactProvider),
             notchExpandedHeight: notchExpandedMeasuredHeight,
             notchDragOffset: notchDragOffset,
             isNotchDetachReady: isNotchDetachReady,
@@ -1026,15 +1013,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 }
             }
         )
-    }
-
-    private func prepareNotchForExpandedContentChange() {
-        guard hudDisplayMode == .notchIsland, isNotchPanelExpanded else {
-            return
-        }
-
-        notchExpandedMeasuredHeight = nil
-        resizeHUDPanel(to: currentHUDSize, animated: false, reposition: true)
     }
 
     private func setNotchExpandedMeasuredHeight(_ measuredHeight: CGFloat) {
@@ -1198,7 +1176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         let size = FloatingHUDLayout.expandedSize(
             providerCount: dashboard.providers.count,
-            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight
+            staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.extraContentHeight
         )
         let targetFrame = constrainedHUDFrame(
             NSRect(
@@ -1237,7 +1215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         )
         let topCenter = NSPoint(x: frame.midX, y: frame.maxY)
         let targetCenterX = notchCenterX(for: screen) ?? screen.frame.midX
-        let expandedSize = layout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.resetCreditsHeight)
+        let expandedSize = layout.expandedSize(providerCount: dashboard.providers.count, staleCount: dashboard.staleProviderCount, resetCreditsHeight: dashboard.extraContentHeight)
         let horizontalTolerance = max(expandedSize.width / 2 + 48, 240)
         let verticalDistanceFromTop = abs(screen.frame.maxY - topCenter.y)
 
@@ -1317,17 +1295,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
 
-        for reading in snapshot.readings {
-            deliverNotificationIfNeeded(for: reading, provider: provider)
+        for (index, reading) in snapshot.readings.enumerated() {
+            let recommendation = snapshot.forecast(at: index).recommendation
+            guard recommendation.direction == snapshot.paceRecommendation.direction else { continue }
+            deliverNotificationIfNeeded(for: reading, provider: provider, recommendation: recommendation)
         }
     }
 
-    private func deliverNotificationIfNeeded(for reading: PaceReading, provider: UsageProvider) {
-        guard reading.status == .threshold || reading.status == .redline else {
+    private func deliverNotificationIfNeeded(for reading: PaceReading, provider: UsageProvider, recommendation: PaceRecommendation) {
+        guard recommendation.status == .threshold || recommendation.status == .redline else {
             return
         }
 
-        let key = "\(provider.rawValue)-\(reading.label)-\(reading.status.rawValue)-\(Int(reading.resetAt.timeIntervalSince1970))"
+        let key = "\(provider.rawValue)-\(reading.label)-\(recommendation.status.rawValue)-\(Int(reading.resetAt.timeIntervalSince1970))"
         guard !deliveredNotificationKeys.contains(key) else {
             return
         }
@@ -1335,9 +1315,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         deliveredNotificationKeys.insert(key)
 
         let content = UNMutableNotificationContent()
-        content.title = reading.status == .redline ? "\(provider.displayName) redline pace" : "\(provider.displayName) pace warning"
-        content.body = "\(reading.label) \(reading.deltaPercentagePoints.signedRoundedPercentPoints) · \(reading.guidance)"
-        content.sound = reading.status == .redline ? .default : nil
+        content.title = recommendation.status == .redline ? "\(provider.displayName) redline pace" : "\(provider.displayName) pace warning"
+        content.body = "\(reading.label) \(reading.deltaPercentagePoints.signedRoundedPercentPoints) · \(recommendation.action)"
+        content.sound = recommendation.status == .redline ? .default : nil
 
         let request = UNNotificationRequest(
             identifier: "codex-pacekeeper-\(key)",

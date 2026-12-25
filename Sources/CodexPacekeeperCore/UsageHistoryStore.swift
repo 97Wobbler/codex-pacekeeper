@@ -48,6 +48,7 @@ public final class UsageHistoryStore {
     private let maxSamples: Int
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private var journal: ForecastJournal?
 
     public init(
         fileURL: URL = UsageHistoryStore.defaultFileURL(),
@@ -156,5 +157,127 @@ public final class UsageHistoryStore {
         let directoryURL = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         try encoder.encode(samples).write(to: fileURL, options: [.atomic])
+    }
+}
+
+extension UsageHistoryStore {
+    public func analyze(_ snapshot: UsageSnapshot) throws -> UsageSnapshot {
+        guard snapshot.state == .fresh else { return snapshot }
+        let url = fileURL.deletingPathExtension().appendingPathExtension("forecast-v1.json")
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        var archive = exists ? try decoder.decode([String: WindowHistory].self, from: Data(contentsOf: url)) : [:]
+        let legacy = exists ? [] : try loadSamples()
+        let now = snapshot.lastRefreshedAt
+        var copy = snapshot
+        var endings: [String: WindowHistory.Point] = [:]
+        for (key, history) in archive {
+            if let last = history.points.last, last.time < last.reset, last.reset <= now {
+                endings[key] = last
+            }
+        }
+        archive = archive.filter { _, history in
+            guard let last = history.points.last else { return false }
+            return now.timeIntervalSince(last.time) <= 56 * 86400
+        }
+        var changed = false
+        copy.forecasts = snapshot.readings.map { reading in
+            let key = "\(reading.label):\(reading.limitWindowSeconds)"
+            var history = archive[key] ?? WindowHistory()
+            for sample in legacy where sample.timestamp < now {
+                let used: Double
+                if abs(sample.primaryResetAt.timeIntervalSince(reading.resetAt)) <= 60 {
+                    used = sample.primaryUsedPercent
+                } else if abs(sample.weeklyResetAt.timeIntervalSince(reading.resetAt)) <= 60 {
+                    used = sample.weeklyUsedPercent
+                } else { continue }
+                history.append(.init(time: sample.timestamp, used: used, reset: reading.resetAt))
+            }
+            if let last = history.points.last, last.time > now {
+                return PaceForecast.evaluate(reading, projected: nil, recentRate: nil)
+            }
+            if let last = history.points.last, last.time < now,
+               last.time < last.reset, abs(last.reset.timeIntervalSince(reading.resetAt)) > 60 {
+                endings[key] = last
+            }
+            if history.points.last?.time != now { changed = true }
+            history.append(.init(time: now, used: reading.actualPercent, reset: reading.resetAt))
+            let result = history.forecast(reading, at: now)
+            archive[key] = history
+            return result
+        }
+        if changed {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            do {
+                try recordForecasts(copy, endings: endings)
+            } catch {
+                NSLog("Pacekeeper could not save the forecast journal: %@", error.localizedDescription)
+            }
+            try encoder.encode(archive).write(to: url, options: .atomic)
+        }
+        return copy
+    }
+
+    private func recordForecasts(_ snapshot: UsageSnapshot, endings: [String: WindowHistory.Point]) throws {
+        let url = fileURL.deletingPathExtension().appendingPathExtension("predictions-v1.json")
+        if journal == nil {
+            journal = FileManager.default.fileExists(atPath: url.path)
+                ? try decoder.decode(ForecastJournal.self, from: Data(contentsOf: url))
+                : ForecastJournal()
+        }
+        guard var updated = journal, updated.record(snapshot, endings: endings) else { return }
+        let compact = JSONEncoder()
+        compact.dateEncodingStrategy = .iso8601
+        try compact.encode(updated).write(to: url, options: .atomic)
+        journal = updated
+    }
+}
+
+struct ForecastJournal: Codable {
+    struct Entry: Codable {
+        let timestamp: Date
+        let resetAt: Date
+        let usedPercent: Double
+        let projectedPercent: Double
+        let recommendation: String
+        let algorithmVersion: Int
+    }
+
+    var predictions: [String: [Entry]] = [:]
+    var finalObservations: [String: [WindowHistory.Point]] = [:]
+
+    // The existing history already persists the latest point while a limit is active.
+    mutating func record(_ snapshot: UsageSnapshot, endings: [String: WindowHistory.Point]) -> Bool {
+        let now = snapshot.lastRefreshedAt
+        let cutoff = now.addingTimeInterval(-90 * 86400)
+        var changed = false
+        for (key, point) in endings where point.time >= cutoff {
+            if let last = finalObservations[key]?.last, last.time >= point.time { continue }
+            finalObservations[key, default: []].append(point)
+            changed = true
+        }
+        for (index, reading) in snapshot.readings.enumerated() {
+            guard now < reading.resetAt, let projected = snapshot.forecast(at: index).projected else { continue }
+            let key = "\(reading.label):\(reading.limitWindowSeconds)"
+            if let last = predictions[key]?.last {
+                guard now > last.timestamp else { continue }
+                if abs(last.resetAt.timeIntervalSince(reading.resetAt)) <= 60,
+                   now.timeIntervalSince(last.timestamp) < 3600 { continue }
+            }
+            predictions[key, default: []].append(Entry(
+                timestamp: now, resetAt: reading.resetAt, usedPercent: reading.actualPercent,
+                projectedPercent: projected, recommendation: snapshot.paceRecommendation.action,
+                algorithmVersion: 1
+            ))
+            changed = true
+        }
+        for key in predictions.keys where predictions[key]?.first?.timestamp ?? now < cutoff {
+            predictions[key]?.removeAll { $0.timestamp < cutoff }
+            changed = true
+        }
+        for key in finalObservations.keys where finalObservations[key]?.first?.time ?? now < cutoff {
+            finalObservations[key]?.removeAll { $0.time < cutoff }
+            changed = true
+        }
+        return changed
     }
 }

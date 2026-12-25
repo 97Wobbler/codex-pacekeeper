@@ -1,5 +1,6 @@
 import CodexPacekeeperCore
 import Foundation
+import SwiftUI
 
 enum UsageProvider: String, CaseIterable, Hashable, Identifiable {
     case codex
@@ -28,14 +29,48 @@ enum UsageProvider: String, CaseIterable, Hashable, Identifiable {
             return "CL"
         }
     }
+}
 
-    var sortIndex: Int {
-        switch self {
-        case .codex:
-            return 0
-        case .claudeCode:
-            return 1
+struct ProviderLayout: Equatable {
+    private(set) var order: [UsageProvider]
+    private var hidden: Set<UsageProvider>
+
+    init(defaults: UserDefaults = .standard) {
+        let saved = defaults.stringArray(forKey: "providerOrder") ?? []
+        var seen = Set<UsageProvider>()
+        order = (saved.compactMap(UsageProvider.init(rawValue:)) + UsageProvider.allCases)
+            .filter { seen.insert($0).inserted }
+        hidden = Set((defaults.stringArray(forKey: "hiddenProviders") ?? []).compactMap(UsageProvider.init(rawValue:)))
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(order.map(\.rawValue), forKey: "providerOrder")
+        defaults.set(hidden.map(\.rawValue), forKey: "hiddenProviders")
+    }
+
+    var visible: [UsageProvider] {
+        order.filter { !hidden.contains($0) }
+    }
+
+    mutating func setVisible(_ provider: UsageProvider, _ show: Bool) {
+        if show {
+            hidden.remove(provider)
+        } else {
+            hidden.insert(provider)
         }
+    }
+
+    mutating func move(from offsets: IndexSet, to destination: Int) {
+        order.move(fromOffsets: offsets, toOffset: destination)
+    }
+
+    func compactProvider(preferred: UsageProvider) -> UsageProvider {
+        visible.contains(preferred) ? preferred : visible.first ?? preferred
+    }
+
+    func dashboard(from source: UsageDashboardSnapshot) -> UsageDashboardSnapshot {
+        let rows = visible.compactMap { source.providerSnapshot(for: $0) }
+        return UsageDashboardSnapshot(providers: rows, fallback: rows.first?.snapshot ?? .placeholder)
     }
 }
 
@@ -77,7 +112,14 @@ struct UsageDashboardSnapshot: Equatable {
     let providers: [ProviderUsageSnapshot]
     let fallback: UsageSnapshot
 
-    var resetCreditsHeight: CGFloat {
+    var extraContentHeight: CGFloat {
+        let projections = providers.reduce(0) { count, provider in
+            count + provider.snapshot.forecasts.filter { $0.projected != nil }.count
+        }
+        return resetCreditsHeight + CGFloat(projections * 18)
+    }
+
+    private var resetCreditsHeight: CGFloat {
         guard let snapshot = providerSnapshot(for: .codex)?.snapshot, snapshot.hasUsageData else { return 0 }
         let count = snapshot.resetCredits.map { ResetCredit.available($0, at: Date()).count } ?? 0
         return CGFloat(26 + count * 20)
